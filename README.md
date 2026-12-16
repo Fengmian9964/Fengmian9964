@@ -6,6 +6,8 @@
 
 首版项目暂定名为 `cpp-memory-security`，使用 C++11，围绕固定大小内存池 `MiniAlloc` 展开。
 
+![C++ 学习概览。三组实践涵盖分配与回收、对象生命周期、并发与通信。代码验证包括槽位复用、构造失败后的回收、生产者—消费者同步和双线程分配。](assets/cpp-learning-overview.png)
+
 [查看可运行的 C++ 示例](cpp-memory-security.cpp)
 
 | 主题 | 实践内容 |
