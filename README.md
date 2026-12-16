@@ -2,13 +2,56 @@
 
 我在学习 C++ 底层内存管理与并发，关注内存分配、对象生命周期和共享资源中的安全问题。
 
-## C++ 内存管理与并发安全基础实践 · V0.1
+## MiniAlloc · v0.1.0
 
-首版项目暂定名为 `cpp-memory-security`，使用 C++11，围绕固定大小内存池 `MiniAlloc` 展开。
+用 C++11 实现一个固定容量的对象池，观察空闲链表、对象生命周期和线程同步如何协作。
+
+[查看源码](cpp-memory-security.cpp) · [v0.1.0 发布与下载](https://github.com/Fengmian9964/Fengmian9964/releases/tag/v0.1.0)
+
+```mermaid
+flowchart LR
+    Take["从 Free List 取槽位"] --> Construct["原位构造"]
+    Construct --> Hold["RAII 句柄持有对象"]
+    Hold --> Destroy["析构对象"]
+    Destroy --> Return["归还槽位"]
+    Construct -- 构造失败 --> Return
+```
+
+`std::mutex` 保护空闲链表的取出和归还操作。对象池需要比它分配的句柄活得更久。
+
+### 快速运行
+
+使用 GCC 或 Clang，在仓库目录执行：
+
+```bash
+c++ -std=c++11 -Wall -Wextra -pedantic -pthread cpp-memory-security.cpp -o cpp-memory-security
+./cpp-memory-security
+```
+
+使用 Windows 的 x64 Native Tools Command Prompt for VS：
+
+```bat
+cl /nologo /EHsc /W4 /std:c++14 cpp-memory-security.cpp
+cpp-memory-security.exe
+```
+
+自测通过时，程序以状态码 `0` 退出，最后一行为：
+
+```text
+Memory, producer-consumer, and MiniAlloc exercises passed
+```
+
+### 已验证的行为
+
+- 固定容量耗尽时分配失败，释放对象后可以复用槽位。
+- 对象构造抛出异常时，预留的槽位会归还。
+- 条件变量协调生产者与消费者，两条线程可以并发使用同一个对象池。
+
+本版使用 Clang 做了 C++11 语法检查，并在 Windows x64 上使用 MSVC 编译和运行自测。
+
+## 学习概览
 
 ![C++ 学习概览。三组实践涵盖分配与回收、对象生命周期、并发与通信。代码验证包括槽位复用、构造失败后的回收、生产者—消费者同步和双线程分配。](assets/cpp-learning-overview.png)
-
-[查看可运行的 C++ 示例](cpp-memory-security.cpp)
 
 | 主题 | 实践内容 |
 | --- | --- |
@@ -17,11 +60,11 @@
 | 并发与线程通信 | `std::thread`、`join`、互斥锁与 RAII、条件变量、生产者—消费者和原子操作。 |
 | 线程安全内存池 | 用 `std::mutex` 保护 Free List 的访问与更新。 |
 
-## 内存安全与验证
+## 内存安全学习方向
 
 - **分配与回收** · 重复释放、释放后使用、越界访问，以及内存复用时的数据残留。
 - **生命周期与并发** · 对象过早销毁、遗漏析构、资源泄漏、数据竞争和死锁。
-- **调试与验证** · GDB 调试、AddressSanitizer 和 ThreadSanitizer 检查、回归测试、压力测试与性能评估。
+- **后续验证** · GDB 调试、AddressSanitizer 和 ThreadSanitizer 检查、回归测试、压力测试与性能评估。
 
 ## 后续研究方向
 
