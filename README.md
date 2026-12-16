@@ -2,22 +2,22 @@
 
 我在学习 C++ 底层内存管理与并发，关注内存分配、对象生命周期和共享资源中的安全问题。
 
-## MiniAlloc · v0.1.0
+## MiniAlloc · v0.1.1
 
-用 C++11 实现一个固定容量的对象池，观察空闲链表、对象生命周期和线程同步如何协作。
+用 C++11 实现一个可容纳两个 `Sample` 对象的内存池，练习空闲链表、对象生命周期和线程同步。
 
-[查看源码](cpp-memory-security.cpp) · [v0.1.0 发布与下载](https://github.com/Fengmian9964/Fengmian9964/releases/tag/v0.1.0)
+[查看源码](cpp-memory-security.cpp) · [v0.1.1 发布与下载](https://github.com/Fengmian9964/Fengmian9964/releases/tag/v0.1.1)
 
 ```mermaid
 flowchart LR
     Take["从 Free List 取槽位"] --> Construct["原位构造"]
-    Construct --> Hold["RAII 句柄持有对象"]
-    Hold --> Destroy["析构对象"]
+    Construct --> Use["使用对象"]
+    Use --> Destroy["显式析构"]
     Destroy --> Return["归还槽位"]
-    Construct -- 构造失败 --> Return
+    Take -- 无空槽位 --> Empty["返回 nullptr"]
 ```
 
-`std::mutex` 保护空闲链表的取出和归还操作。对象池需要比它分配的句柄活得更久。
+`allocate()` 从链表头取出一个槽位，用 Placement New 构造对象。使用完调用 `release()`，它会先析构对象，再把空闲槽位插回链表头。`std::mutex` 保护取出和归还操作。
 
 ### 快速运行
 
@@ -43,15 +43,15 @@ Memory, producer-consumer, and MiniAlloc exercises passed
 
 ### 已验证的行为
 
-- 固定容量耗尽时分配失败，释放对象后可以复用槽位。
-- 对象构造抛出异常时，预留的槽位会归还。
+- 两个槽位用完后，下一次分配返回 `nullptr`。释放一个对象后，下一次分配复用同一个槽位。
+- 在满足 `alignas` 要求的存储中原位构造对象，读取对象值后显式析构。
 - 条件变量协调生产者与消费者，两条线程可以并发使用同一个对象池。
 
 本版使用 Clang 做了 C++11 语法检查，并在 Windows x64 上使用 MSVC 编译和运行自测。
 
 ## 学习概览
 
-![C++ 学习概览。三组实践涵盖分配与回收、对象生命周期、并发与通信。代码验证包括槽位复用、构造失败后的回收、生产者—消费者同步和双线程分配。](assets/cpp-learning-overview.png)
+![C++ 学习概览。三组实践涵盖分配与回收、对象生命周期、并发与通信。示例演示槽位复用、显式析构、生产者—消费者同步和双线程分配。](assets/cpp-learning-overview.png)
 
 | 主题 | 实践内容 |
 | --- | --- |

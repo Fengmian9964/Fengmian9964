@@ -1,26 +1,16 @@
 // Build: g++ -std=c++11 -Wall -Wextra -pedantic -pthread cpp-memory-security.cpp -o cpp-memory-security
 
-#include <array>
 #include <atomic>
 #include <condition_variable>
-#include <cstddef>
 #include <iostream>
-#include <memory>
 #include <mutex>
 #include <new>
-#include <stdexcept>
 #include <thread>
-#include <type_traits>
-#include <utility>
 
 namespace {
 
 struct Sample {
-    explicit Sample(int number) : value(number) {
-        if (number < 0) {
-            throw std::invalid_argument("Sample values must be nonnegative");
-        }
-    }
+    explicit Sample(int number) : value(number) {}
 
     int value;
 };
@@ -41,154 +31,155 @@ bool run_memory_basics() {
     return correct;
 }
 
-bool run_producer_consumer() {
+struct Mailbox {
     std::mutex mutex;
     std::condition_variable changed;
-    std::atomic<int> published(0);
     bool ready = false;
     int value = 0;
-    const int count = 100;
+};
 
-    std::thread producer([&] {
-        for (int next = 1; next <= count; ++next) {
-            std::unique_lock<std::mutex> lock(mutex);
-            changed.wait(lock, [&] { return !ready; });
-            value = next;
-            ready = true;
-            published.fetch_add(1, std::memory_order_relaxed);
-            lock.unlock();
-            changed.notify_one();
+void publish_values(Mailbox* mailbox, int count) {
+    for (int next = 1; next <= count; ++next) {
+        std::unique_lock<std::mutex> lock(mailbox->mutex);
+        while (mailbox->ready) {
+            mailbox->changed.wait(lock);
         }
-    });
+        mailbox->value = next;
+        mailbox->ready = true;
+        lock.unlock();
+        mailbox->changed.notify_one();
+    }
+}
 
+bool run_producer_consumer() {
+    Mailbox mailbox;
+    const int count = 100;
+    std::thread producer(publish_values, &mailbox, count);
     int sum = 0;
     for (int index = 0; index < count; ++index) {
-        std::unique_lock<std::mutex> lock(mutex);
-        changed.wait(lock, [&] { return ready; });
-        sum += value;
-        ready = false;
+        std::unique_lock<std::mutex> lock(mailbox.mutex);
+        while (!mailbox.ready) {
+            mailbox.changed.wait(lock);
+        }
+        sum += mailbox.value;
+        mailbox.ready = false;
         lock.unlock();
-        changed.notify_one();
+        mailbox.changed.notify_one();
     }
     producer.join();
 
-    return sum == count * (count + 1) / 2 &&
-           published.load(std::memory_order_relaxed) == count;
+    return sum == count * (count + 1) / 2;
 }
 
-// A fixed-size pool with a LIFO free list. The pool must outlive its handles.
-// A handle destroys its object before returning that slot to the free list.
-template <typename T, std::size_t Capacity>
+// This two-slot pool stores Sample objects. Release each object after use.
 class MiniAlloc {
-    static_assert(Capacity > 0, "A pool needs at least one slot");
-    static_assert(std::is_nothrow_destructible<T>::value,
-                  "Objects returned by a pool handle must not throw on destruction");
+    static const int capacity = 2;
 
-    struct Slot {
-        alignas(T) unsigned char storage[sizeof(T)];
-        std::size_t next;
-    };
-
-    struct ReturnSlot {
-        MiniAlloc* pool;
-        std::size_t index;
-
-        void operator()(T* object) const noexcept {
-            object->~T();
-            pool->return_slot(index);
-        }
+    struct Block {
+        alignas(Sample) unsigned char storage[sizeof(Sample)];
+        Block* next;
+        Sample* object;
     };
 
 public:
-    using Handle = std::unique_ptr<T, ReturnSlot>;
-
-    MiniAlloc() : head_(0) {
-        for (std::size_t index = 0; index < Capacity; ++index) {
-            slots_[index].next = index + 1;
+    MiniAlloc() : free_list_(nullptr) {
+        for (int index = 0; index < capacity; ++index) {
+            blocks_[index].object = nullptr;
+            blocks_[index].next = free_list_;
+            free_list_ = &blocks_[index];
         }
     }
 
-    MiniAlloc(const MiniAlloc&) = delete;
-    MiniAlloc& operator=(const MiniAlloc&) = delete;
-
-    template <typename... Args>
-    Handle create(Args&&... args) {
-        const std::size_t index = take_slot();
-        try {
-            void* storage = static_cast<void*>(slots_[index].storage);
-            T* object = ::new (storage) T(std::forward<Args>(args)...);
-            return Handle(object, ReturnSlot{this, index});
-        } catch (...) {
-            return_slot(index);
-            throw;
+    ~MiniAlloc() {
+        for (int index = 0; index < capacity; ++index) {
+            if (blocks_[index].object != nullptr) {
+                blocks_[index].object->~Sample();
+            }
         }
+    }
+
+    Sample* allocate(int value) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (free_list_ == nullptr) {
+            return nullptr;
+        }
+
+        // Pop the first empty block and construct an object in its storage.
+        Block* block = free_list_;
+        free_list_ = block->next;
+        block->object = ::new (static_cast<void*>(block->storage)) Sample(value);
+        return block->object;
+    }
+
+    bool release(Sample* sample) {
+        if (sample == nullptr) {
+            return false;
+        }
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (int index = 0; index < capacity; ++index) {
+            Block& block = blocks_[index];
+            if (block.object == sample) {
+                block.object->~Sample();
+                block.object = nullptr;
+
+                // Link to the old head before making this block the new head.
+                block.next = free_list_;
+                free_list_ = &block;
+                return true;
+            }
+        }
+        return false;
     }
 
 private:
-    std::size_t take_slot() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (head_ == Capacity) {
-            throw std::bad_alloc();
-        }
-        const std::size_t index = head_;
-        head_ = slots_[index].next;
-        return index;
-    }
-
-    void return_slot(std::size_t index) noexcept {
-        std::lock_guard<std::mutex> lock(mutex_);
-        slots_[index].next = head_;
-        head_ = index;
-    }
-
-    std::array<Slot, Capacity> slots_;
-    std::size_t head_;
+    Block blocks_[capacity];
+    Block* free_list_;
     std::mutex mutex_;
 };
 
 bool check_slot_reuse() {
-    MiniAlloc<Sample, 1> pool;
-
-    try {
-        pool.create(-1);
-        return false;
-    } catch (const std::invalid_argument&) {
-        // Construction failed. The next call should still get a slot.
-    }
-
-    auto first = pool.create(10);
-    if (first->value != 10) {
+    MiniAlloc pool;
+    Sample* first = pool.allocate(10);
+    Sample* second = pool.allocate(20);
+    if (first == nullptr || second == nullptr || pool.allocate(30) != nullptr) {
         return false;
     }
 
-    try {
-        pool.create(20);
+    const void* first_storage = first;
+    if (!pool.release(first)) {
         return false;
-    } catch (const std::bad_alloc&) {
-        // One live object occupies the only slot.
     }
 
-    first.reset();
-    auto second = pool.create(30);
-    return second->value == 30;
+    Sample* reused = pool.allocate(30);
+    return reused != nullptr && reused == first_storage && reused->value == 30 &&
+           pool.allocate(40) == nullptr &&
+           pool.release(reused) && pool.release(second);
+}
+
+void allocate_samples(MiniAlloc* pool, std::atomic<int>* total, int count) {
+    for (int value = 1; value <= count; ++value) {
+        Sample* sample = pool->allocate(value);
+        if (sample == nullptr) {
+            return;
+        }
+        const int contribution = sample->value;
+        if (!pool->release(sample)) {
+            return;
+        }
+        total->fetch_add(contribution);
+    }
 }
 
 bool check_concurrent_pool() {
-    MiniAlloc<Sample, 2> pool;
+    MiniAlloc pool;
     std::atomic<int> total(0);
     const int count = 1000;
-    const auto allocate_samples = [&] {
-        for (int value = 1; value <= count; ++value) {
-            auto sample = pool.create(value);
-            total.fetch_add(sample->value, std::memory_order_relaxed);
-        }
-    };
-
-    std::thread worker(allocate_samples);
-    allocate_samples();
+    std::thread worker(allocate_samples, &pool, &total, count);
+    allocate_samples(&pool, &total, count);
     worker.join();
 
-    return total.load(std::memory_order_relaxed) == count * (count + 1);
+    return total.load() == count * (count + 1);
 }
 
 }  // namespace
