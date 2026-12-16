@@ -6,6 +6,8 @@
 
 首版项目暂定名为 `cpp-memory-security`，使用 C++11，围绕固定大小内存池 `MiniAlloc` 展开。
 
+[查看可运行的 C++ 示例](cpp-memory-security.cpp)
+
 | 主题 | 实践内容 |
 | --- | --- |
 | 内存分配与回收 | `new`、`delete`，以及 Free List 的初始化、头插和头删。 |
